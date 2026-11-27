@@ -1,0 +1,145 @@
+name: Cloud APK Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: GitHub release tag containing the APK asset
+        required: true
+        default: apk-runner-uploads
+        type: string
+      asset_name:
+        description: APK asset name in the release
+        required: true
+        type: string
+      package_name:
+        description: Android package name, blank to detect from APK
+        required: false
+        type: string
+      duration:
+        description: Recording duration in seconds
+        required: true
+        default: "90"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-apk-runner-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      ASSET_NAME: ${{ inputs.asset_name }}
+      INPUT_PACKAGE: ${{ inputs.package_name }}
+      DURATION: ${{ inputs.duration }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android components
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-30" \
+            "build-tools;35.0.0" \
+            "emulator" \
+            "system-images;android-30;google_apis;x86_64"
+
+      - name: Download APK from release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          DURATION_SECONDS=$((DURATION))
+          test "$DURATION_SECONDS" -ge 30
+          test "$DURATION_SECONDS" -le 180
+          mkdir -p apk result
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -p "$ASSET_NAME" -D apk
+          APK="apk/$ASSET_NAME"
+          test -s "$APK"
+          SIZE=$(stat -c '%s' "$APK")
+          test "$SIZE" -le 157286400
+          echo "APK_SIZE=$SIZE" >> "$GITHUB_ENV"
+
+      - name: Detect package name
+        run: |
+          set -euo pipefail
+          AAPT="$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt"
+          APK="apk/$ASSET_NAME"
+          PACKAGE="$INPUT_PACKAGE"
+          if [ -z "$PACKAGE" ]; then
+            PACKAGE=$("$AAPT" dump badging "$APK" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p" | head -n 1)
+          fi
+          test -n "$PACKAGE"
+          echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
+
+      - name: Create and boot emulator
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "KERNEL==\"kvm\", GROUP=\"kvm\", MODE=\"0666\", OPTIONS+=\"static_node=kvm\"" > /etc/udev/rules.d/99-kvm4all.rules'
+          sudo usermod -aG kvm "$USER"
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger
+          test -r /dev/kvm
+          echo "y" | avdmanager create avd \
+            --name apkrunner \
+            --abi google_apis/x86_64 \
+            --package "system-images;android-30;google_apis;x86_64" \
+            --device pixel_5 \
+            --force
+          "$ANDROID_SDK_ROOT/emulator/emulator" \
+            -avd apkrunner \
+            -no-window \
+            -no-audio \
+            -no-boot-anim \
+            -gpu swiftshader_indirect \
+            -camera-back none \
+            -partition-size 4096 > emulator.log 2>&1 &
+          adb wait-for-device
+          for i in $(seq 1 180); do
+            BOOT=$(adb shell getprop sys.boot_completed | tr -d '\r')
+            if [ "$BOOT" = "1" ]; then break; fi
+            sleep 5
+          done
+          test "$BOOT" = "1"
+          adb shell input keyevent 82
+
+      - name: Install and run APK
+        run: |
+          set -euo pipefail
+          adb shell screenrecord --bit-rate 4000000 --time-limit "$DURATION" /sdcard/run.mp4 > screenrecord.log 2>&1 &
+          REC_PID=$!
+          sleep 3
+          adb install -r -g "apk/$ASSET_NAME" > install.log 2>&1
+          adb shell monkey -p "$PACKAGE" -c android.intent.category.LAUNCHER 1 > launch.log 2>&1
+          sleep "$DURATION"
+          wait "$REC_PID" || true
+          adb pull /sdcard/run.mp4 result/run.mp4
+          adb shell screencap -p > result/last.png || true
+          adb logcat -d > result/logcat.txt || true
+          adb shell dumpsys window > result/windows.txt || true
+          adb shell pm list packages -3 > result/packages.txt || true
+          cp install.log launch.log screenrecord.log emulator.log result/
+
+      - name: Upload run result
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-run-result
+          path: result/*
+          if-no-files-found: error
+          retention-days: 7
