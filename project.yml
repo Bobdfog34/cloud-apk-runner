@@ -30,3 +30,10 @@ targets:
       - path: Sources/App/Resources/Assets.xcassets
     info:
       path: Sources/App/Info.plist
+    postBuildScripts:
+      - name: Set packaged version
+        script: |
+          set -e
+          PLIST="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.0.0" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 1" "$PLIST"
