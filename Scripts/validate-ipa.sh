@@ -13,14 +13,18 @@ unzip -q "$IPA" -d "$WORK"
 
 APP=$(find "$WORK/Payload" -maxdepth 1 -name '*.app' -type d | head -n 1)
 test -d "$APP"
+echo "APP=$APP"
 
 ACTUAL=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+echo "IDENTIFIER=$ACTUAL"
 test "$ACTUAL" = "$BUNDLE_ID"
 
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+echo "VERSION=$VERSION"
 test "$VERSION" = "$EXPECTED_VERSION"
 
 BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
+echo "BUILD=$BUILD"
 test "$BUILD" = "$EXPECTED_BUILD"
 
 test -f "$APP/CloudAPKRunner"
