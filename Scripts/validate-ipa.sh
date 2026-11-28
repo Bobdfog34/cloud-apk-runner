@@ -19,6 +19,10 @@ ACTUAL=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist
 echo "IDENTIFIER=$ACTUAL"
 test "$ACTUAL" = "$BUNDLE_ID"
 
+DISPLAY=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist")
+echo "DISPLAY=$DISPLAY"
+test "$DISPLAY" = "Cloud APK Runner"
+
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
 echo "VERSION=$VERSION"
 test "$VERSION" = "$EXPECTED_VERSION"
