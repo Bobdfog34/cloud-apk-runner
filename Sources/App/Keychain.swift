@@ -2,7 +2,7 @@ import Foundation
 
 enum Keychain {
     private static let service = "com.singleserver.cloudapk.token"
-    private static let account = "github_pat"
+    private static let account = "github_oauth"
 
     static func save(_ token: String) {
         let data = Data(token.utf8)

@@ -57,7 +57,7 @@ jobs:
           APP="build/DerivedData/Build/Products/Release-iphoneos/CloudAPKRunner.app"
           test -d "$APP"
           ./Scripts/make-ipa.sh "$APP" CloudAPKRunner-unsigned.ipa
-          ./Scripts/validate-ipa.sh CloudAPKRunner-unsigned.ipa "$BUNDLE_ID" "1.0.1" "2"
+          ./Scripts/validate-ipa.sh CloudAPKRunner-unsigned.ipa "$BUNDLE_ID" "1.1.0" "3"
           shasum -a 256 CloudAPKRunner-unsigned.ipa > sha256.txt
 
       - name: Upload IPA

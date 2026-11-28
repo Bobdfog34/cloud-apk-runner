@@ -3,18 +3,22 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
-    @State private var token = ""
+    @State private var authenticated = false
+    @State private var isAuthenticating = false
+    @State private var authCode: String?
+    @State private var verificationURI = "https://github.com/login/device"
     @State private var apkURL: URL?
     @State private var apkSize: Int64 = 0
     @State private var packageName = ""
     @State private var duration = 90
-    @State private var status = "Введите GitHub PAT и выберите APK до 150 МБ"
+    @State private var status = "Войдите через GitHub и выберите APK до 150 МБ"
     @State private var lastError: String?
     @State private var isBusy = false
     @State private var showPicker = false
     @State private var runID: Int?
     @State private var resultURL: URL?
     @State private var shareItem: ShareItem?
+    @State private var authTask: Task<Void, Never>?
     @State private var pollingTask: Task<Void, Never>?
 
     private let maxAPKSize: Int64 = 150 * 1024 * 1024
@@ -23,10 +27,53 @@ struct ContentView: View {
         NavigationView {
             Form {
                 Section("GitHub") {
-                    SecureField("Personal Access Token", text: $token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Text("Токен нужен с правом repo. Он хранится в Keychain и не вшит в IPA.")
+                    if authenticated {
+                        Label("GitHub подключён", systemImage: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                        Button("Выйти", role: .destructive) {
+                            logout()
+                        }
+                    } else {
+                        Button {
+                            authTask = Task { await login() }
+                        } label: {
+                            HStack {
+                                Image(systemName: "person.badge.key")
+                                Text(isAuthenticating ? "Ожидаю GitHub…" : "Войти через GitHub")
+                            }
+                        }
+                        .disabled(isAuthenticating)
+                    }
+
+                    if let authCode {
+                        VStack(spacing: 10) {
+                            Text("Код для GitHub").font(.caption).foregroundColor(.secondary)
+                            Text(authCode)
+                                .font(.system(size: 32, weight: .bold, design: .monospaced))
+                                .textSelection(.enabled)
+                            HStack {
+                                Button("Открыть GitHub") {
+                                    openVerificationURL()
+                                }
+                                Button("Копировать код") {
+                                    UIPasteboard.general.string = authCode
+                                }
+                            }
+                            Text("Введите код на github.com/login/device")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    if isAuthenticating {
+                        HStack {
+                            ProgressView()
+                            Text("Подтвердите вход в браузере")
+                        }
+                    }
+
+                    Text("Токен выдаётся GitHub через Device Flow, хранится в Keychain и не вшит в IPA.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -59,7 +106,6 @@ struct ContentView: View {
                         Text("120 сек").tag(120)
                         Text("180 сек").tag(180)
                     }
-
                 }
 
                 Section("Запуск") {
@@ -71,7 +117,7 @@ struct ContentView: View {
                             Text("Запустить в облаке")
                         }
                     }
-                    .disabled(isBusy || apkURL == nil || apkSize > maxAPKSize)
+                    .disabled(isBusy || !authenticated || apkURL == nil || apkSize > maxAPKSize)
 
                     Button("Обновить статус") {
                         Task { await refresh() }
@@ -106,7 +152,7 @@ struct ContentView: View {
                     }
                     .disabled(isBusy || runID == nil)
 
-                    if let resultURL = resultURL {
+                    if let resultURL {
                         Button("Поделиться ZIP") {
                             shareItem = ShareItem(url: resultURL)
                         }
@@ -129,14 +175,80 @@ struct ContentView: View {
             ShareSheet(item: item.url)
         }
         .onAppear {
-            token = Keychain.load() ?? ""
-        }
-        .onChange(of: token) { newValue in
-            Keychain.save(newValue)
+            authenticated = !(Keychain.load() ?? "").isEmpty
+            if authenticated {
+                status = "GitHub подключён. Выберите APK до 150 МБ"
+            }
         }
         .onDisappear {
+            authTask?.cancel()
             pollingTask?.cancel()
         }
+    }
+
+    private func login() async {
+        await MainActor.run {
+            isAuthenticating = true
+            lastError = nil
+            authCode = nil
+        }
+
+        do {
+            let device = try await GitHubDeviceAuth.requestCode()
+            await MainActor.run {
+                authCode = device.userCode
+                verificationURI = device.verificationURI.absoluteString
+                status = "Введите код на github.com/login/device"
+                if let url = URL(string: verificationURI) {
+                    UIApplication.shared.open(url)
+                }
+            }
+
+            let token = try await GitHubDeviceAuth.poll(device: device)
+            Keychain.save(token)
+            await MainActor.run {
+                authenticated = true
+                isAuthenticating = false
+                authCode = nil
+                status = "GitHub подключён. Выберите APK до 150 МБ"
+            }
+        } catch is CancellationError {
+            await MainActor.run {
+                isAuthenticating = false
+                authCode = nil
+            }
+        } catch {
+            await MainActor.run {
+                isAuthenticating = false
+                authCode = nil
+                lastError = error.localizedDescription
+                status = "Не удалось подключить GitHub"
+            }
+        }
+    }
+
+    private func logout() {
+        authTask?.cancel()
+        Keychain.delete()
+        authenticated = false
+        isAuthenticating = false
+        authCode = nil
+        runID = nil
+        resultURL = nil
+        lastError = nil
+        status = "Войдите через GitHub и выберите APK до 150 МБ"
+    }
+
+    private func openVerificationURL() {
+        guard let url = URL(string: verificationURI) else { return }
+        UIApplication.shared.open(url)
+    }
+
+    private func makeClient() throws -> GitHubClient {
+        guard let token = Keychain.load(), !token.isEmpty else {
+            throw GitHubClient.APIError.invalidToken
+        }
+        return try GitHubClient(token: token)
     }
 
     private func selectAPK(_ url: URL) {
@@ -156,8 +268,12 @@ struct ContentView: View {
 
     private func start() async {
         guard let apkURL else { return }
-        guard let client = try? GitHubClient(token: token) else {
-            lastError = "Введите GitHub PAT с правом repo"
+
+        let client: GitHubClient
+        do {
+            client = try makeClient()
+        } catch {
+            lastError = error.localizedDescription
             return
         }
 
@@ -212,7 +328,16 @@ struct ContentView: View {
     }
 
     private func refresh() async {
-        guard let runID, let client = try? GitHubClient(token: token) else { return }
+        guard let runID else { return }
+
+        let client: GitHubClient
+        do {
+            client = try makeClient()
+        } catch {
+            lastError = error.localizedDescription
+            return
+        }
+
         do {
             if let run = try await client.run(withID: runID) {
                 status = "Запуск #\(run.id): \(run.status)"
@@ -240,7 +365,16 @@ struct ContentView: View {
     }
 
     private func downloadResult() async {
-        guard let runID, let client = try? GitHubClient(token: token) else { return }
+        guard let runID else { return }
+
+        let client: GitHubClient
+        do {
+            client = try makeClient()
+        } catch {
+            lastError = error.localizedDescription
+            return
+        }
+
         isBusy = true
         defer { isBusy = false }
         do {

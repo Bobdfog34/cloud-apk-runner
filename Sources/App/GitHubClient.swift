@@ -12,7 +12,7 @@ struct GitHubClient {
             case .invalidResponse: return "Некорректный ответ GitHub"
             case .http(let code, let message): return "GitHub HTTP \(code): \(message.prefix(180))"
             case .missingArtifact: return "Артефакт результата не найден"
-            case .invalidToken: return "Введите GitHub Personal Access Token с правом repo"
+            case .invalidToken: return "Войдите через GitHub"
             }
         }
     }
